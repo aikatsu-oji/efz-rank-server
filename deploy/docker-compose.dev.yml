@@ -1,0 +1,56 @@
+# 開発環境（本番と同じ VPS 上に、別のサーバー・別のデータベースで置く）。
+#   起動: docker compose -p efz-dev -f docker-compose.dev.yml up -d --build
+# 本番（docker-compose.yml）とは、プロジェクト名・データベース・ポートが別で、互いに影響しない。
+#
+# 入口:
+#   HTTP/WebSocket … 127.0.0.1:28080 だけで待ち受ける（外には出さない）。
+#                    入るには、手元から SSH トンネルを張る: ssh -N -L 28080:127.0.0.1:28080 <VPS>
+#                    VPS の SSH 鍵を持つ人だけが入れる。
+#   UDP            … 28081/udp は外に開ける（STUN・中継）。SSH では UDP を運べないため。
+#                    試合は、WebSocket で認証したあとの、試合ごとの情報がないと中継されない。
+name: efz-dev
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      PORT: "8080"
+      UDP_PORT: "28081"
+      TRUST_PROXY: "0"
+      REGISTER_LIMIT_PER_HOUR: "600"
+      # 開発は、2人で試すことが多い。同じ相手・レート差の緩和を早める（本番は 30 秒 / 60 秒）
+      REPLAY_MAX_TOTAL_MB: "512"
+      RECENT_RELAX_MS: "3000"
+      PAIR_COOLDOWN_MS: "3000"     # 開発サーバーは、辞退のあとも、すぐ組み直せるように短くする
+      ANY_RATING_AFTER_MS: "3000"
+      # 1本ごとの「続ける」の待ち。開発は 5 秒（本番は 120 秒）
+      CONTINUE_TIMEOUT_MS: "5000"
+      # 開発は、1本先取（動作確認を早く回す）。本番は 2。MOD 側の efz_netplay_mod.ini [RankedMatch] GamesToWin=1 と、合わせる
+      WINS_NEEDED: "1"
+      DATABASE_URL: postgres://efz:${POSTGRES_PASSWORD}@db:5432/efz_dev
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:28080:8080"
+      - "28081:28081/udp"
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: efz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: efz_dev
+    volumes: [pgdata_dev:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U efz -d efz_dev"]
+      interval: 5s
+      retries: 10
+volumes: { pgdata_dev: {} }

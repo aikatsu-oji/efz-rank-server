@@ -1,0 +1,59 @@
+# VPS 用: Caddy(HTTPS, 自動で証明書) → server(8080, 外には出さない) → postgres
+# 外に開けるのは 80/tcp, 443/tcp（Caddy）と 18081/udp（STUN/中継）だけ。
+# コンテナのログに上限を付ける（付けないと、ディスクを、少しずつ食う）。1ファイル 10MB × 3世代まで
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      PORT: "8080"
+      UDP_PORT: "18081"
+      TRUST_PROXY: "1"            # 8080 は外に公開しないので、X-Forwarded-For を信頼できる
+      REGISTER_LIMIT_PER_HOUR: "60"
+      REPLAY_MAX_TOTAL_MB: "5120"   # リプレイの合計の上限（5GB）。超えたら、古いものから消す。REPLAY_RETENTION_DAYS で、保管日数の上限も付けられる
+      LOW_PRIORITY_NAMES: ${LOW_PRIORITY_NAMES:-}   # 運営者のボット: 人どうしを優先し、人が45秒待ったときだけ組む
+      RECORDER_TOKEN: ${RECORDER_TOKEN:-}   # 録画役（動画を作るPC）の合言葉。.env に書く。空なら、録画役の道は使えない
+      VIDEO_DIR: /data/videos        # リプレイの動画の台帳（index.json）の置き場所（ボリューム）。動画の本体は、運営者の Google ドライブ。台帳の保管日数 VIDEO_RETENTION_DAYS（既定 60）、数の上限 VIDEO_MAX_COUNT（既定 600）
+      VIDEO_MAX_COUNT: ${VIDEO_MAX_COUNT:-1000}   # 台帳に残す動画の数の上限（超えたら古いものから、ドライブからも消す）。1本10〜20MBほどなので、1000本で、最大20GBほど
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}    # 運営用の合言葉（メンテナンスの切り替え）。.env に書く。空なら、運営用の道は、使えない
+      PAIR_COOLDOWN_MS: "60000"     # 辞退・応答なしで終わった同じ2人を、続けて組み合わせない時間
+      RECENT_RELAX_MS: "10000"      # 同じ相手と、また当たるまでの待ち時間（既定は 30 秒。少人数のうちは短くする）
+      DATABASE_URL: postgres://efz:${POSTGRES_PASSWORD}@db:5432/efz
+    depends_on:
+      db:
+        condition: service_healthy
+    expose: ["8080"]
+    volumes: [videos:/data/videos]
+    ports:
+      - "18081:18081/udp"
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [server]
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: efz
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: efz
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U efz"]
+      interval: 5s
+      retries: 10
+volumes: { pgdata: {}, caddy_data: {}, videos: {} }

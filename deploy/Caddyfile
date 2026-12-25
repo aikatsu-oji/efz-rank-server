@@ -1,0 +1,5 @@
+# DOMAIN は .env から渡す（例: efz.example.com）。Caddy が証明書を自動で取得・更新する。
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy server:8080
+}
