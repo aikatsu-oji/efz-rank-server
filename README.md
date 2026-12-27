@@ -16,6 +16,11 @@ EFZ の非公式ランクマッチ用サーバーです。マッチング、結�
 リプレイの保管、つながらないときの UDP 中継を受け持ちます。
 自分の VPS に置く手順は、[deploy/README.md](deploy/README.md) にあります。
 
+## Reference
+
+HTTP, WebSocket and UDP interfaces, error codes and settings:
+[REFERENCE.md](REFERENCE.md) (English) / [REFERENCE.ja.md](REFERENCE.ja.md) (日本語).
+
 ## Run locally
 
 Node.js 24 or later (runs TypeScript directly).
