@@ -462,22 +462,47 @@ test('称号: GET /titles は、認証なしで一覧を返す。運営の合言
   const base = `http://127.0.0.1:${(app.http.address() as AddressInfo).port}`;
   const get = async () => (await fetch(`${base}/titles`)).json() as Promise<any>;
   const before = await get();
-  assert.ok(before.titles.some((t: any) => t.id === 'dan1' && t.name.ja === '初段' && t.name.en === '1st Dan'));
+  assert.ok(before.titles.some((t: any) => t.id === 'dan1' && t.name.ja === '黒帯' && t.name.en === 'Black Belt'));
   assert.ok(before.titles.find((t: any) => t.id === 'years_warrior').param === 'years' && before.maxYears === 30);
   assert.equal(before.characters.length, 22);
   assert.equal(JSON.stringify(before).includes('rule'), false, '条件は、外には出さない');
   // 運営が、SQL で、称号を足して、名前を直し、一つを無効にする → 合言葉つきの POST で、反映
   await db.query(`INSERT INTO titles (id,sort,kind,param,rule,name_ja,name_en) VALUES ('cup1',300,'achievement',NULL,'{"metric":"total_games","op":">=","value":1}','大会参加','Cup Entrant')`);
-  await db.query(`UPDATE titles SET name_ja='ふつうの初段' WHERE id='dan1'`);
+  await db.query(`UPDATE titles SET name_ja='ふつうの黒帯' WHERE id='dan1'`);
   await db.query(`UPDATE titles SET enabled=false WHERE id='fawn'`);
-  assert.equal((await get()).version, before.version, '読み直すまでは、変わらない');
+  assert.ok(before.titles.every((t: any) => !('image' in t)), '画像を決めていない称号には、image が無い');
+  await db.query(`UPDATE titles SET image='1AbCdEfGhIjKlMnOpQrStUvWxYz_0123-45', image_en='1English_file_id_0123456789' WHERE id='dan10'`);
+  await db.query(`UPDATE titles SET image='../etc/passwd' WHERE id='dan9'`);
+  await db.query(`UPDATE titles SET image='1OnlyJa_file_id_0123456789' WHERE id='dan8'`);
+  await db.query(`UPDATE titles SET image='1Generic_file_id_0123456789', image_en='1GenericEn_file_id_0123456789' WHERE id='char_love'`);
+  await db.query(`INSERT INTO title_images (title_id,lang,param,file_id) VALUES
+    ('char_love','ja','Akane','1Akane_file_id_0123456789'), ('char_love','en','Akane','1AkaneEn_file_id_0123456789'), ('char_love','ja','Nayuki (Awake)','1Nayuki_file_id_0123456789'), ('char_love','ja','Nobody','1Nobody_file_id_0123456789'),
+    ('char_love','fr','Akane','1French_file_id_0123456789'),
+    ('years_warrior','ja','5','1Five_file_id_0123456789'), ('years_warrior','ja','30','1Thirty_file_id_0123456789'), ('years_warrior','ja','31','1Over_file_id_0123456789'), ('years_warrior','ja','05','1Zero_file_id_0123456789'),
+    ('years_warrior','ja','7','bad id'), ('dan1','ja','x','1NoParam_file_id_0123456789')`);
+  assert.ok(!('ranks' in before), '段位の画像が 1 つも無ければ、ranks は付かない');
+  await db.query(`INSERT INTO rank_images (tier,lang,file_id) VALUES (22,'ja','1Rank22_file_id_0123456789'), (20,'ja','1Rank20_file_id_0123456789'), (20,'en','1Rank20En_file_id_0123456789'),
+    (20,'fr','1French_file_id_0123456789'), (21,'ja','bad id'), (99,'ja','1Nowhere_file_id_0123456789')`);
   const reload = (token?: string) => fetch(`${base}/admin/titles/reload`, { method: 'POST', headers: token ? { 'x-admin-token': token } : {} });
   assert.equal((await reload()).status, 401);
   assert.equal((await reload(TOKEN)).status, 200);
   const after = await get();
+  assert.deepEqual(after.titles.find((t: any) => t.id === 'dan10').image, { ja: '1AbCdEfGhIjKlMnOpQrStUvWxYz_0123-45', en: '1English_file_id_0123456789' });
+  assert.deepEqual(after.titles.find((t: any) => t.id === 'dan8').image, { ja: '1OnlyJa_file_id_0123456789' }, '英語版が無ければ、ja だけ');
+  assert.ok(!('image' in after.titles.find((t: any) => t.id === 'dan9')), 'ファイルID の形でないものは、出さない');
   assert.notEqual(after.version, before.version);
+  assert.deepEqual(after.titles.find((t: any) => t.id === 'char_love').image, { ja: '1Generic_file_id_0123456789', en: '1GenericEn_file_id_0123456789' }, '〇〇のある称号も、選ぶ前の版の image を持てる（images と両方付く）');
+  assert.deepEqual(after.titles.find((t: any) => t.id === 'char_love').images,
+    { ja: { Akane: '1Akane_file_id_0123456789', 'Nayuki (Awake)': '1Nayuki_file_id_0123456789' }, en: { Akane: '1AkaneEn_file_id_0123456789' } }, 'カタログにいないキャラ・知らない言語は、出さない');
+  assert.deepEqual(after.titles.find((t: any) => t.id === 'years_warrior').images, { ja: { '30': '1Thirty_file_id_0123456789', '5': '1Five_file_id_0123456789' } }, '1〜30 の数字だけ。形の悪い ID は、出さない');
+  assert.ok(!('images' in after.titles.find((t: any) => t.id === 'dan1')), '〇〇の無い称号には、images を付けない');
+  assert.ok(!('images' in after.titles.find((t: any) => t.id === 'veteran_char')));
+  assert.equal(after.imageUrl, 'https://drive.usercontent.google.com/download?id={fileId}&export=download&confirm=t');
+  assert.deepEqual(after.ranks, [{ tier: 20, image: { ja: '1Rank20_file_id_0123456789', en: '1Rank20En_file_id_0123456789' } }, { tier: 22, image: { ja: '1Rank22_file_id_0123456789' } }],
+    '段位の画像は、tier の小さい順。無い段位・知らない言語・形の悪い ID は、出さない');
+  assert.ok(!('imageUrl' in before), '画像が 1 つも無いあいだは、いままでと同じ形');
   assert.ok(after.titles.some((t: any) => t.id === 'cup1'));
-  assert.equal(after.titles.find((t: any) => t.id === 'dan1').name.ja, 'ふつうの初段');
+  assert.equal(after.titles.find((t: any) => t.id === 'dan1').name.ja, 'ふつうの黒帯');
   assert.ok(!after.titles.some((t: any) => t.id === 'fawn'));
   app.close();
   setCatalog((await import('../src/titles.ts')).catalog());   // 以降の試験に、影響させない（下で戻す）

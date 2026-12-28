@@ -437,7 +437,39 @@ test('ランクの結果に、レートとポイントの増減（change）が�
   const hc = hr.change as any, gc = gr.change as any;
   assert.ok(hc.ratingAfter > hc.ratingBefore && gc.ratingAfter < gc.ratingBefore);   // 勝てば上がり、負ければ下がる
   assert.equal(hc.rankBefore, null);                                                  // 認定戦の途中は、段位がまだない
+  assert.equal(hc.tierBefore, null); assert.equal(hc.tierAfter, null);
   assert.equal(hr.matchId, id);
+});
+
+test('段位の番号（tier）が、対戦相手の知らせと、結果の増減にも付く（段位を画像で出すため）', () => {
+  // ホストは乱数で決まるので、勝つ人を固定する。段位の動き: 始め → 1 本目のあと（game.result）→ 2 本目のあと（match.result）
+  const cases = [
+    { winner: 'a', a: { tier: 20, points: 98 }, b: { tier: 22, points: 50 }, ta: [20, 21, 21], tb: [22, 22, 21] },   // a は 1 本目で上がり、b は 2 本目で下がる
+    { winner: 'b', a: { tier: 20, points: 20 }, b: { tier: 21, points: 90 }, ta: [20, 19, 19], tb: [21, 21, 22] },   // a は 1 本目で十段に下がり、b は 2 本目で上がる
+  ] as const;
+  const NAME: Record<number, string> = { 20: '皆伝', 21: '極', 22: '永遠' };
+  for (const c of cases) {
+    const s = setup();
+    s.a.rank = { ...c.a }; s.b.rank = { ...c.b };
+    const { id, host, guest } = startMatch(s);
+    const winner = host === (c.winner === 'a' ? s.a : s.b) ? 'host' : 'guest';
+    for (const gameNo of [1, 2]) for (const p of [host, guest]) s.svc.reportGame(p, id, { gameNo, winner });
+    for (const [me, mine, theirs] of [[s.a, c.ta, c.tb], [s.b, c.tb, c.ta]] as const) {
+      const box = s.inbox.get(me.id)! as any[];
+      const found = box.find((m) => m.type === 'match.found');
+      assert.equal(found.opponent.rankTier, theirs[0]);
+      assert.equal(found.opponent.rank, NAME[theirs[0]], '名前の文字は、いままでどおり');
+      const first = box.find((m) => m.type === 'game.result'), last = box.find((m) => m.type === 'match.result');
+      const tiers = (ch: any) => [ch.tierBefore, ch.tierAfter];
+      assert.deepEqual(tiers(first.change), [mine[0], mine[1]]);
+      assert.deepEqual(tiers(first.opponent.change), [theirs[0], theirs[1]]);
+      assert.deepEqual(tiers(last.change), [mine[1], mine[2]]);
+      assert.deepEqual(tiers(last.opponent.change), [theirs[1], theirs[2]]);
+      assert.equal(me.rank!.tier, mine[2]);
+    }
+  }
+  const t = setup(); finishMatch(t);
+  assert.equal((t.inbox.get(t.a.id)!.find((m) => m.type === 'match.found') as any).opponent.rankTier, null, '認定戦中は null');
 });
 
 test('再戦（カスタムルーム）: 両者が申し込むと、レート変動なしの試合が始まる', () => {
@@ -1018,6 +1050,19 @@ test('playerList: 登録済みの全員を、オンラインの人を先にし�
   void c;
 });
 
+test('playerList: アクティブ順。オンラインの人の次は、最後につないだ時刻の新しい順（段位より優先）。記録が無い人は、登録した時刻', () => {
+  const online = new Set<string>();
+  const s = setup({ isOnline: (id: string) => online.has(id) });
+  const c = s.mk('C'), d = s.mk('D'), e = s.mk('E');
+  s.a.lastSeenAt = 1_000; s.a.rank = { tier: 9, points: 50 } as any;   // 段位は高いが、いちばん長く来ていない
+  s.b.lastSeenAt = 5_000;
+  c.lastSeenAt = 9_000;
+  d.lastSeenAt = undefined; d.createdAt = 7_000;                       // 記録が無い
+  e.lastSeenAt = 2_000; online.add(e.id);                              // オンライン
+  assert.deepEqual(s.svc.playerList().map((r) => r.name), ['E', 'C', 'D', 'B', 'A']);
+  assert.ok(!('lastSeenAt' in s.svc.playerList()[0]), '時刻そのものは、出さない');
+});
+
 test('試合の記録に、各側の接続の経路と版（src / ver）が入る。知らない側は、空', () => {
   const saved: any[] = [];
   const s = setup({ persist: { save: (b: any) => saved.push(b) } });
@@ -1184,9 +1229,34 @@ test('称号: 全段位の称号は「その段位以上」で付く。EFZ PRO �
   // 10位の人が止められて、A が10位に入る
   others[9].disabledAt = 1;
   play('a');
-  assert.ok(s.a.rank!.tier === 19 && s.a.titles.includes('efz_pro'), '十段で10位以内になったら付く');
+  assert.ok(s.a.rank!.tier >= 19 && s.a.titles.includes('efz_pro'), '十段以上で10位以内になったら付く');   // 2勝目で、十段の上に昇格することがある
   // 10位以内でなくなっても、持った称号は残る
   others[9].disabledAt = null as any;
   play('b');
   assert.ok(s.a.titles.includes('efz_pro'));
+});
+
+test('ホストの待ち受けに失敗した人は、24時間、ゲスト側に回す（host_listener_port_mismatch_*）', () => {
+  const s = setup();
+  const pair = () => {
+    s.advance(10 * 60_000);   // 同じ相手の待ち時間を越える
+    s.a.recentOpponents = []; s.b.recentOpponents = [];
+    s.a.glicko.mu = s.b.glicko.mu = 1500;
+    s.svc.joinQueue(s.a); s.svc.joinQueue(s.b); s.svc.tick();
+    const id = s.inbox.get(s.a.id)!.findLast((m) => m.type === 'match.found')!.matchId as string;
+    s.svc.accept(s.a, id); s.svc.accept(s.b, id);
+    return s.svc.getMatch(id);
+  };
+  const first = pair();
+  const bad = first.hostId;                         // この人が、ホストで待ち受けに失敗した
+  s.svc.abandon(bad, first.id, false, 'host_listener_port_mismatch_22223');
+  for (let i = 0; i < 12; i++) {                    // 以後は、必ずゲスト
+    const m = pair();
+    assert.equal(m.guestId, bad, `${i + 1}回目もゲスト`);
+    s.svc.abandon(m.hostId, m.id, false, 'link_failed_host');   // ほかの理由は、対象外（相手はホストのまま）
+  }
+  s.advance(24 * 60 * 60_000);                      // 24時間たつと、元に戻る（どちらにもなる）
+  const roles = new Set<string>();
+  for (let i = 0; i < 40; i++) { const m = pair(); roles.add(m.hostId === bad ? 'host' : 'guest'); s.svc.abandon(m.guestId, m.id); }
+  assert.ok(roles.has('host'), '期限のあとは、またホストにもなる');
 });

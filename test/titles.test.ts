@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Catalog, DEFAULT_CHARS, DEFAULT_ROWS, effectiveTitle, newlyEarned, normalize, ruleHolds, type TitleRow } from '../src/titles.ts';
+import { TIER_COUNT, tierName } from '../src/rank.ts';
 
 const FREE5 = ['rookie', 'beginner', 'fawn', 'char_worry', 'no_mid', 'shallow_chap', 'side_sure', 'vert_sure', 'lever_up', 'veteran_char', 'char_love', 'years_warrior'];   // 最初から持つもの
 const base = { rankedGames: 0, rankedWins: 0, freeGames: 0, freeWins: 0, streak: 0, rank: null };
@@ -22,6 +23,11 @@ test('称号: 条件ごとに付く', () => {
     assert.equal(got.length, 13); assert.ok(got.includes('kyu10') && got.includes('kyu1') && got.includes('dan3')); assert.ok(!got.includes('dan4')); }
   assert.equal(newlyEarned(FREE5, { ...base, rank: null }).filter((t) => /^(kyu|dan)\d+$/.test(t)).length, 0);   // 認定戦中は、どれも付かない
   assert.equal(DEFAULT_ROWS.filter((t) => /^(kyu|dan)\d+$/.test(t.id)).length, 20);
+  // 十段の上の 3 段（皆伝・極・永遠）: 十段では付かず、その段位以上で付く
+  { const at = (tier: number) => newlyEarned(FREE5, { ...base, rank: { tier } }).filter((t) => t.startsWith('upper'));
+    assert.deepEqual([19, 20, 21, 22].map(at), [[], ['upper1'], ['upper1', 'upper2'], ['upper1', 'upper2', 'upper3']]); }
+  // 段・級の称号の名前は、段位そのものの名前（初段・10級など）と重ならない
+  for (const t of DEFAULT_ROWS) if (/^(kyu|dan|upper)\d+$/.test(t.id)) assert.ok(!Array.from({ length: TIER_COUNT }, (_, i) => tierName(i)).includes(t.nameJa), t.id);
   // EFZ PRO: 十段で、ランキング10位以内のときだけ
   assert.ok(newlyEarned(FREE5, { ...base, rank: { tier: 19 }, position: 1 }).includes('efz_pro'));
   assert.ok(newlyEarned(FREE5, { ...base, rank: { tier: 19 }, position: 10 }).includes('efz_pro'));
@@ -60,5 +66,9 @@ test('カタログ: 条件(JSON)で判定する。指標が未知なら、付か
   assert.deepEqual(c.normalize(['b', 'zzz', 'a']), ['a', 'b']);
   assert.equal(c.toPublic().titles.length, 2);                                                         // GET /titles には、有効なものだけ
   const v1 = c.toPublic().version;
+  const onlyRank = new Catalog([row('a', 10)], DEFAULT_CHARS, [{ tier: 21, lang: 'ja', fileId: '1Rank21_file_id_0123456789' }]).toPublic() as any;
+  assert.deepEqual(onlyRank.ranks, [{ tier: 21, image: { ja: '1Rank21_file_id_0123456789' } }]);
+  assert.ok(onlyRank.imageUrl.includes('{fileId}'), '段位の画像だけでも、imageUrl は付く');
+  assert.notEqual(onlyRank.version, new Catalog([row('a', 10)], DEFAULT_CHARS).toPublic().version);
   assert.notEqual(new Catalog([row('a', 10)], DEFAULT_CHARS).toPublic().version, v1);                  // 中身が変わると、版が変わる
 });

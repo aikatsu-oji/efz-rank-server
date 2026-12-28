@@ -24,10 +24,18 @@ test('段位: 20段階・級位は降格なし・段位は降格あり', () => {
   assert.equal(tierName(9), '1級');
   assert.equal(tierName(10), '初段');
   assert.equal(tierName(19), '十段');
+  assert.equal(tierName(20), '皆伝'); assert.equal(tierName(21), '極'); assert.equal(tierName(22), '永遠');   // 十段の上
   assert.deepEqual(applyMatchResult({ tier: 3, points: 5 }, 1300, false), { tier: 3, points: 0 });
   const d = applyMatchResult({ tier: 10, points: 5 }, 1750, false);
   assert.equal(d.tier, 9);
   const up = applyMatchResult({ tier: 2, points: 90 }, 1200, true);
+  // 十段以上: 勝ち +6・負け -34 の固定（勝率 85% で釣り合う）。MMR にはよらない。十段から昇格でき、いちばん上は 99 で止まる。上の段位も降格あり
+  assert.deepEqual(applyMatchResult({ tier: 19, points: 50 }, 1500, true), { tier: 19, points: 56 });
+  assert.deepEqual(applyMatchResult({ tier: 19, points: 50 }, 3000, false), { tier: 19, points: 16 });
+  assert.deepEqual(applyMatchResult({ tier: 19, points: 95 }, 2425, true), { tier: 20, points: 1 });
+  assert.deepEqual(applyMatchResult({ tier: 22, points: 95 }, 2650, true), { tier: 22, points: 99 });
+  assert.deepEqual(applyMatchResult({ tier: 20, points: 5 }, 2500, false), { tier: 19, points: 71 });
+  assert.equal(applyMatchResult({ tier: 18, points: 50 }, 2350, true).points, 70);   // 九段までは、いままでどおり
   assert.equal(up.tier, 3);
   assert.ok(placementRank(3000).tier <= 12);
   assert.equal(placementRank(900).tier, 0);

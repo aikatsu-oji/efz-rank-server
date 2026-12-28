@@ -4,7 +4,7 @@ import type { GameRow, HistoryRow, Match, Penalty, Player } from './service.ts';
 import type { Role } from './reconcile.ts';
 import type { ReplayMeta } from './replays.ts';
 import { ChatCatalog, DEFAULT_CATS, DEFAULT_PHRASES, setChatCatalog, type ChatCatRow, type ChatPhraseRow } from './chat.ts';
-import { Catalog, DEFAULT_CHARS, DEFAULT_ROWS, normalize, newlyEarned, setCatalog, type CharRow, type TitleRow } from './titles.ts';
+import { Catalog, DEFAULT_CHARS, DEFAULT_ROWS, normalize, newlyEarned, setCatalog, validImageId, type CharRow, type TitleRow } from './titles.ts';
 
 export type Q = (sql: string, params?: unknown[]) => Promise<{ rows: any[] }>;
 /** pg.Pool と PGlite を同じ形で扱うための薄い口 */
@@ -126,6 +126,23 @@ CREATE TABLE IF NOT EXISTS titles (
   name_en text NOT NULL,
   enabled boolean NOT NULL DEFAULT true,
   created_at bigint NOT NULL DEFAULT 0
+);
+ALTER TABLE titles ADD COLUMN IF NOT EXISTS image text;      -- 称号の画像（透過 PNG）の、Google ドライブのファイルID。NULL = 文字のまま
+ALTER TABLE titles ADD COLUMN IF NOT EXISTS image_en text;   -- 英語版の画像。NULL = 日本語版を使う
+-- 〇〇のある称号（キャラ・年数）の画像。lang = ja | en。param = キャラの id（characters.id）か、年数の数字。file_id = Google ドライブのファイルID
+CREATE TABLE IF NOT EXISTS title_images (
+  title_id text NOT NULL,
+  lang text NOT NULL DEFAULT 'ja',
+  param text NOT NULL,
+  file_id text NOT NULL,
+  PRIMARY KEY (title_id, lang, param)
+);
+-- 段位そのものの画像。tier = 段位の番号（0 = 10級、10 = 初段、20 = 十段の 1 つ上）。無い段位は、文字で出す
+CREATE TABLE IF NOT EXISTS rank_images (
+  tier integer NOT NULL,
+  lang text NOT NULL DEFAULT 'ja',
+  file_id text NOT NULL,
+  PRIMARY KEY (tier, lang)
 );
 CREATE TABLE IF NOT EXISTS characters (
   id text PRIMARY KEY,
@@ -302,14 +319,21 @@ export class Persister {
   /** カタログを読む（titles / characters） */
   async loadCatalog(): Promise<Catalog> {
     const q = this.db.query;
+    const byParam = new Map<string, Record<string, Record<string, string>>>();
+    for (const v of (await q(`SELECT title_id, lang, param, file_id FROM title_images`)).rows) {
+      const t = byParam.get(v.title_id) ?? byParam.set(v.title_id, {}).get(v.title_id)!;
+      (t[v.lang] ??= {})[v.param] = v.file_id;
+    }
     const rows: TitleRow[] = (await q(`SELECT * FROM titles`)).rows.map((r) => ({
       id: r.id, sort: Number(r.sort), kind: r.kind === 'free' ? 'free' : 'achievement',
       param: r.param === 'char' || r.param === 'years' ? r.param : null,
       rule: r.rule == null ? null : typeof r.rule === 'string' ? JSON.parse(r.rule) : r.rule,
       nameJa: r.name_ja, nameEn: r.name_en, enabled: r.enabled !== false,
+      image: validImageId(r.image) ? r.image : null, imageEn: validImageId(r.image_en) ? r.image_en : null, imageByParam: byParam.get(r.id) ?? null,
     }));
     const chars: CharRow[] = (await q(`SELECT * FROM characters`)).rows.map((r) => ({ id: r.id, nameJa: r.name_ja, nameEn: r.name_en, sort: Number(r.sort) }));
-    return new Catalog(rows.length ? rows : DEFAULT_ROWS, chars.length ? chars : DEFAULT_CHARS);
+    const rankImages = (await q(`SELECT tier, lang, file_id FROM rank_images`)).rows.map((r) => ({ tier: Number(r.tier), lang: r.lang, fileId: r.file_id }));
+    return new Catalog(rows.length ? rows : DEFAULT_ROWS, chars.length ? chars : DEFAULT_CHARS, rankImages);
   }
 
   /** チャットの1件を、記録する（書き込みの順序は保たれる）。件数が上限を超えた古い分は、同じ書き込みで捨てる。 */

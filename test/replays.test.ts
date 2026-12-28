@@ -141,6 +141,7 @@ test('REST: GET /replays は、全リプレイを検索できる（名前・キ�
 
     const all = await find(people.C.token);                           // 第三者でも、全部見られる
     assert.equal(all.total, 3);
+    for (const i of all.items) for (const k of ['hostTitle', 'guestTitle']) assert.ok(typeof i[k].title === 'string' && 'titleChar' in i[k] && 'titleYears' in i[k], '両者の、いまの称号が付く');
     assert.deepEqual(all.items.map((i: any) => i.matchId), [m3, m2, m1]);   // 新しい順
     assert.ok(all.items.every((i: any) => i.games.every((g: any) => g.replayId)));
     assert.equal((await find(people.C.token, '?player=aka')).total, 2);      // 名前は部分一致・大文字小文字を問わない

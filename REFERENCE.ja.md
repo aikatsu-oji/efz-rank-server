@@ -84,7 +84,13 @@ English: [REFERENCE.md](REFERENCE.md)
 
 ### `GET /titles`
 称号の一覧。アプリが取って保存する。
-`{ version, titles: [{ id, sort, kind, param, name: { ja, en } }], characters: [{ id, name: { ja, en } }], maxYears }`
+`{ version, titles: [{ id, sort, kind, param, name: { ja, en }, image? }], characters: [{ id, name: { ja, en } }], maxYears }`
+`image`・`images` は、画像のあるところにだけ付く。画像は透過 PNG のプレートで、本体は Google ドライブにあり、サーバーはファイル ID だけを持つ。
+- `image`: `{ ja?: "<fileId>", en?: "<fileId>" }`。名前の決まっている称号の画像。〇〇のある称号では、選ぶ前の「〇〇」のままの版。自分の言語が無ければ `ja` を使う。
+- `images`: `{ ja?: { "<キャラの id、または年数>": "<fileId>" }, en?: { ... } }`。〇〇のある称号（キャラ・年数）の画像。
+- アドレスは、いちばん外側の `imageUrl` の `{fileId}` を置き換えて作る（`imageUrl` は、画像のある称号が 1 つでもあるときだけ付く）。`fileId` の名前で保存し、`fileId` が変わったら取り直す。
+- `ranks`: `[{ tier, image: { ja?: "<fileId>", en?: "<fileId>" } }]`。画像で出す段位（称号ではなく、段位そのもの）。画像のある段位が 1 つでもあるときだけ付く。`tier` は段位の番号で、`rank.tier`・`tier`・`rankTier`・`tierBefore`・`tierAfter` と同じもの。
+- 載っていない称号・段位・言語・組み合わせは、文字で出す。
 
 ### `GET /chat/phrases`
 定型文チャットの一覧。
@@ -298,7 +304,7 @@ wss://<ホスト>/ws?token=<トークン>&ver=<版>&src=<launcher か mod>
 
 | type | 項目 | 内容 |
 |---|---|---|
-| `match.found` | `matchId`, `role`, `mode`, `replayBoth`, `opponent: { name, rank, title, titleChar, titleYears }`, `acceptWithinMs` | 相手が見つかった。`acceptWithinMs`（20 秒）以内に答える |
+| `match.found` | `matchId`, `role`, `mode`, `replayBoth`, `opponent: { name, rank, rankTier, title, titleChar, titleYears }`, `acceptWithinMs` | 相手が見つかった。`acceptWithinMs`（20 秒）以内に答える |
 | `match.cancelled` | `matchId`, `reason` | 成立しなかった。`reason` は下の表 |
 | `match.start` | `matchId`, `role`, `mode`, `replayBoth`, `custom`, `peer`, `relayKey` | 両方が承諾した。つなぎ始める |
 

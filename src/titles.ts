@@ -5,6 +5,8 @@
 // 並びは sort の小さい順（低い→高い）。選んでいないときの表示は、「初心者」。
 // サーバーは「番号（id）」を返し、名前は、アプリが（GET /titles で取って、または、同梱の一覧から）出す。
 
+import { TIER_COUNT } from './rank.ts';
+
 export interface TitleStats {
   rankedGames: number;
   rankedWins: number;
@@ -31,12 +33,20 @@ export interface TitleRow {
   rule: TitleRule | null;
   nameJa: string;                      // 〇〇のある称号は、%s（キャラ・年数）
   nameEn: string;
+  image?: string | null;               // 称号の画像（透過 PNG）の、Google ドライブのファイルID。無ければ、文字のまま出す。画像を変えるときは、新しいファイルを置いて、ID を差し替える
+  imageEn?: string | null;             // 英語版の画像（同じく、ドライブのファイルID）。無ければ、アプリは、日本語版を使う
+  imageByParam?: Record<string, Record<string, string>> | null;   // 〇〇のある称号の画像。言語（ja / en）→ 入れるもの（キャラの id／年数の数字）→ ドライブのファイルID。無い組み合わせは、文字のまま出す
   enabled: boolean;                    // false = 新しくは付かず、選べない（持っている人の記録は、残る）
 }
 
 export interface CharRow { id: string; nameJa: string; nameEn: string; sort: number }
 
 export const MAX_YEARS = 30;
+export const IMAGE_LANGS = ['ja', 'en'] as const;   // 画像を持てる言語
+/** ドライブのファイルID の形（videos.ts の validFileId と同じ） */
+export const validImageId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{10,120}$/.test(id);
+/** ドライブの、ダウンロード用のアドレス（「リンクを知っている全員が閲覧可」のファイルに使える） */
+export const titleImageUrl = (fileId: string) => `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
 export const DEFAULT_TITLE = 'beginner';
 
 /** 指標。ここに無い指標を使った条件は、付かない（指標を足すときは、サーバーの更新が要る） */
@@ -69,14 +79,19 @@ export function ruleHolds(rule: TitleRule | null, s: TitleStats): boolean {
   }
 }
 
+/** 段位そのものの画像。tier = 段位の番号（0 = 10級、10 = 初段、20 = 十段の 1 つ上）。称号のプレートとは別 */
+export interface RankImageRow { tier: number; lang: string; fileId: string }
+
 export class Catalog {
   readonly rows: readonly TitleRow[];
   readonly chars: readonly CharRow[];
   private byId: Map<string, TitleRow>;
   private order: Map<string, number>;
   private charIds: Set<string>;
+  private rankImages: readonly RankImageRow[];
 
-  constructor(rows: readonly TitleRow[], chars: readonly CharRow[]) {
+  constructor(rows: readonly TitleRow[], chars: readonly CharRow[], rankImages: readonly RankImageRow[] = []) {
+    this.rankImages = rankImages;
     this.rows = [...rows].sort((a, b) => a.sort - b.sort);
     this.chars = [...chars].sort((a, b) => a.sort - b.sort);
     this.byId = new Map(this.rows.map((r) => [r.id, r]));
@@ -105,13 +120,53 @@ export class Catalog {
     return selected && have.includes(selected) && this.has(selected) ? selected : DEFAULT_TITLE;
   }
 
+  /** 〇〇のある称号の画像のうち、配ってよいもの（言語は ja / en。キャラは、カタログにいる id。年数は、1〜MAX_YEARS。ファイルID の形のもの）。キーの順は、そろえる */
+  private imagesByParam(r: TitleRow): Record<string, Record<string, string>> {
+    const out: Record<string, Record<string, string>> = {};
+    if (!r.param || !r.imageByParam) return out;
+    for (const lang of IMAGE_LANGS) {
+      const src = r.imageByParam[lang]; if (!src) continue;
+      const m: Record<string, string> = {};
+      for (const k of Object.keys(src).sort()) {
+        const ok = r.param === 'char' ? this.charIds.has(k) : /^[1-9]\d?$/.test(k) && Number(k) <= MAX_YEARS;
+        if (ok && validImageId(src[k])) m[k] = src[k];
+      }
+      if (Object.keys(m).length) out[lang] = m;
+    }
+    return out;
+  }
+
+  /** 段位の画像のうち、配ってよいもの（いまある段位・ja / en・ファイルID の形のもの）。tier の小さい順 */
+  private ranksPublic(): Array<{ tier: number; image: Record<string, string> }> {
+    const out: Array<{ tier: number; image: Record<string, string> }> = [];
+    for (let tier = 0; tier < TIER_COUNT; tier++) {
+      const image: Record<string, string> = {};
+      for (const lang of IMAGE_LANGS) {
+        const v = this.rankImages.find((r) => r.tier === tier && r.lang === lang);
+        if (v && validImageId(v.fileId)) image[lang] = v.fileId;
+      }
+      if (Object.keys(image).length) out.push({ tier, image });
+    }
+    return out;
+  }
+
   /** GET /titles の中身。名前の表と、〇〇に入れられるもの。version は、中身が変わると変わる */
   toPublic() {
-    const titles = this.rows.filter((r) => r.enabled).map((r) => ({
-      id: r.id, sort: r.sort, kind: r.kind, param: r.param, name: { ja: r.nameJa, en: r.nameEn },
-    }));
+    // image = 画像のある称号にだけ付く。{ ja: fileId, en: fileId }（ある言語だけ）。アプリは、自分の言語が無ければ、ja を使う
+    // images = 〇〇のある称号（キャラ・年数）の画像。{ 言語: { 入れるもの: fileId } }。アドレスは、imageUrl の {fileId} を置き換えて作る
+    // アプリは、fileId を名前にして保存し、fileId が変わったら、取り直す
+    const titles = this.rows.filter((r) => r.enabled).map((r) => {
+      const image = { ...(validImageId(r.image) ? { ja: r.image } : {}), ...(validImageId(r.imageEn) ? { en: r.imageEn } : {}) };
+      const images = this.imagesByParam(r);
+      return {
+        id: r.id, sort: r.sort, kind: r.kind, param: r.param, name: { ja: r.nameJa, en: r.nameEn },
+        ...(Object.keys(image).length ? { image } : {}), ...(Object.keys(images).length ? { images } : {}),
+      };
+    });
     const characters = this.chars.map((c) => ({ id: c.id, name: { ja: c.nameJa, en: c.nameEn } }));
-    const body = { titles, characters, maxYears: MAX_YEARS };
+    // ranks = 画像で出す段位（[{ tier, image: { ja, en } }]）。載っていない段位は、文字で出す。1 つも無ければ、付けない
+    const ranks = this.ranksPublic();
+    const body = { titles, characters, maxYears: MAX_YEARS, ...(ranks.length ? { ranks } : {}), ...(ranks.length || titles.some((t) => 'image' in t || 'images' in t) ? { imageUrl: titleImageUrl('{fileId}').replace('%7BfileId%7D', '{fileId}') } : {}) };
     return { version: shortHash(JSON.stringify(body)), ...body };
   }
 }
@@ -147,28 +202,32 @@ export const DEFAULT_ROWS: readonly TitleRow[] = [
   r('regular', 130, 'achievement', '常連', 'Regular', ge('total_games', 50)),
   r('veteran', 140, 'achievement', '百戦錬磨', 'Veteran', ge('total_games', 100)),
   r('certified', 150, 'achievement', '認定ずみ', 'Certified', ge('tier', 0)),
-  r('kyu10', 151, 'achievement', '10級', '10th Kyu', ge('tier', 0)),
+  r('kyu10', 151, 'achievement', '見習い', 'Apprentice', ge('tier', 0)),
   r('streak3', 160, 'achievement', '三連勝', '3 Win Streak', ge('streak', 3)),
   r('streak5', 170, 'achievement', '五連勝', '5 Win Streak', ge('streak', 5)),
-  r('kyu9', 171, 'achievement', '9級', '9th Kyu', ge('tier', 1)),
-  r('kyu8', 172, 'achievement', '8級', '8th Kyu', ge('tier', 2)),
-  r('kyu7', 173, 'achievement', '7級', '7th Kyu', ge('tier', 3)),
-  r('kyu6', 174, 'achievement', '6級', '6th Kyu', ge('tier', 4)),
-  r('kyu5', 175, 'achievement', '5級', '5th Kyu', ge('tier', 5)),
-  r('kyu4', 176, 'achievement', '4級', '4th Kyu', ge('tier', 6)),
-  r('kyu3', 177, 'achievement', '3級', '3rd Kyu', ge('tier', 7)),
-  r('kyu2', 178, 'achievement', '2級', '2nd Kyu', ge('tier', 8)),
-  r('kyu1', 179, 'achievement', '1級', '1st Kyu', ge('tier', 9)),
-  r('dan1', 180, 'achievement', '初段', '1st Dan', ge('tier', 10)),
-  r('dan2', 182, 'achievement', '二段', '2nd Dan', ge('tier', 11)),
-  r('dan3', 184, 'achievement', '三段', '3rd Dan', ge('tier', 12)),
-  r('dan4', 186, 'achievement', '四段', '4th Dan', ge('tier', 13)),
-  r('dan5', 190, 'achievement', '五段', '5th Dan', ge('tier', 14)),
-  r('dan6', 192, 'achievement', '六段', '6th Dan', ge('tier', 15)),
-  r('dan7', 194, 'achievement', '七段', '7th Dan', ge('tier', 16)),
-  r('dan8', 196, 'achievement', '八段', '8th Dan', ge('tier', 17)),
-  r('dan9', 198, 'achievement', '九段', '9th Dan', ge('tier', 18)),
-  r('dan10', 200, 'achievement', '十段', '10th Dan', ge('tier', 19)),
+  r('kyu9', 171, 'achievement', '駆け出し', 'Fledgling', ge('tier', 1)),
+  r('kyu8', 172, 'achievement', '修行中', 'In Training', ge('tier', 2)),
+  r('kyu7', 173, 'achievement', '努力家', 'Hard Worker', ge('tier', 3)),
+  r('kyu6', 174, 'achievement', '挑戦者', 'Challenger', ge('tier', 4)),
+  r('kyu5', 175, 'achievement', '腕試し', 'Proving Ground', ge('tier', 5)),
+  r('kyu4', 176, 'achievement', '負けず嫌い', 'Never Back Down', ge('tier', 6)),
+  r('kyu3', 177, 'achievement', '実力派', 'Skilled', ge('tier', 7)),
+  r('kyu2', 178, 'achievement', '曲者', 'Trickster', ge('tier', 8)),
+  r('kyu1', 179, 'achievement', '登竜門', "Dragon's Gate", ge('tier', 9)),
+  r('dan1', 180, 'achievement', '黒帯', 'Black Belt', ge('tier', 10)),
+  r('dan2', 182, 'achievement', '腕利き', 'Able Fighter', ge('tier', 11)),
+  r('dan3', 184, 'achievement', '強者', 'Strong Fighter', ge('tier', 12)),
+  r('dan4', 186, 'achievement', '手練れ', 'Adept', ge('tier', 13)),
+  r('dan5', 190, 'achievement', '猛者', 'Powerhouse', ge('tier', 14)),
+  r('dan6', 192, 'achievement', '剛腕', 'Iron Arm', ge('tier', 15)),
+  r('dan7', 194, 'achievement', '達人', 'Expert', ge('tier', 16)),
+  r('dan8', 196, 'achievement', '豪傑', 'Hero', ge('tier', 17)),
+  r('dan9', 198, 'achievement', '鬼神', 'Fierce God', ge('tier', 18)),
+  r('dan10', 200, 'achievement', '無双', 'Peerless', ge('tier', 19)),
+  // 十段の上の 3 段（rank.ts の UPPER_TIER_NAMES: 皆伝・極・永遠）。id は、段位の名前が変わっても使えるよう、番号にする
+  r('upper1', 202, 'achievement', '奥義継承', 'Inheritor', ge('tier', 20)),
+  r('upper2', 204, 'achievement', '頂点', 'Apex', ge('tier', 21)),
+  r('upper3', 206, 'achievement', '生ける伝説', 'Living Legend', ge('tier', 22)),
   r('top_winner', 210, 'achievement', '勝ち頭', 'Top Winner', ge('ranked_win_rate', 0.7, 30)),
   r('efz_pro', 220, 'achievement', 'EFZ PRO', 'EFZ PRO', ge('dan10_top10', 1)),   // 十段で、ランキング10位以内になったとき（一度付いたら、ずっと持つ）
 ];

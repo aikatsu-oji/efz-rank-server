@@ -86,7 +86,13 @@ The current ranking. `limit` is 1 to 200. CORS allowed, cached for 30 seconds. N
 
 ### `GET /titles`
 The title catalog. Clients fetch and keep it.
-`{ version, titles: [{ id, sort, kind, param, name: { ja, en } }], characters: [{ id, name: { ja, en } }], maxYears }`
+`{ version, titles: [{ id, sort, kind, param, name: { ja, en }, image? }], characters: [{ id, name: { ja, en } }], maxYears }`
+`image` and `images` are present only where images exist. The images are transparent PNG plates kept on Google Drive; the server holds only their file ids.
+- `image`: `{ ja?: "<fileId>", en?: "<fileId>" }` for a title with a fixed name. On a title that takes a character or years, it is the version shown before one is chosen. Use your language, or `ja` if it is missing.
+- `images`: `{ ja?: { "<character id or years>": "<fileId>" }, en?: { ... } }` for a title that takes a character or a number of years.
+- Build the address by replacing `{fileId}` in the top-level `imageUrl` (present only when at least one title has an image). Keep the file under its `fileId` and fetch again when the id changes.
+- `ranks`: `[{ tier, image: { ja?: "<fileId>", en?: "<fileId>" } }]` lists the ranks (not titles) that are shown as an image. Present only when at least one rank has an image. `tier` is the rank number, the same as in `rank.tier`, `tier`, `rankTier`, `tierBefore` and `tierAfter`.
+- A title, rank, language or combination with no entry is shown as text.
 
 ### `GET /chat/phrases`
 The preset chat phrases.
@@ -300,7 +306,7 @@ Every message is `{ "type": "…", … }`. On failure the server answers `{ "typ
 
 | type | Fields | Meaning |
 |---|---|---|
-| `match.found` | `matchId`, `role`, `mode`, `replayBoth`, `opponent: { name, rank, title, titleChar, titleYears }`, `acceptWithinMs` | An opponent was found. Answer within `acceptWithinMs` (20 seconds) |
+| `match.found` | `matchId`, `role`, `mode`, `replayBoth`, `opponent: { name, rank, rankTier, title, titleChar, titleYears }`, `acceptWithinMs` | An opponent was found. Answer within `acceptWithinMs` (20 seconds) |
 | `match.cancelled` | `matchId`, `reason` | The match did not start. See the reasons below |
 | `match.start` | `matchId`, `role`, `mode`, `replayBoth`, `custom`, `peer`, `relayKey` | Both accepted. Start connecting |
 

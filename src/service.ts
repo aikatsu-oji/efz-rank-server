@@ -397,11 +397,13 @@ export class RankService {
     }));
   }
 
-  /** 登録済みの全プレイヤー（ランク待機中のプレイスメント期間の人も含む）。オンラインの人が先、その次にランク上位、試合数、名前の順。名前とランクと状態だけ（個人情報は含めない）。 */
+  /** 登録済みの全プレイヤー（ランク待機中のプレイスメント期間の人も含む）。アクティブ順: オンラインの人が先、その次に、最後につないだ時刻の新しい順（同じなら、ランク上位、試合数、名前の順）。名前とランクと状態だけ（個人情報は含めない）。 */
   playerList(page = 0, size = 50) {
     const presenceOrder = { in_match: 0, searching: 0, online: 0, offline: 1 } as const;
     const rows = [...this.players.values()].filter((p) => !p.disabledAt).map((p) => ({ p, presence: this.presenceOf(p.id) }));
+    const active = (p: Player) => p.lastSeenAt ?? p.createdAt;      // 記録が無い人（記録を始める前から来ていない人）は、登録した時刻
     rows.sort((a, b) => presenceOrder[a.presence] - presenceOrder[b.presence]
+      || active(b.p) - active(a.p)
       || (b.p.rank?.tier ?? -1) - (a.p.rank?.tier ?? -1) || (b.p.rank?.points ?? 0) - (a.p.rank?.points ?? 0)
       || b.p.games - a.p.games || a.p.name.localeCompare(b.p.name, 'ja'));
     return rows.slice(page * size, page * size + size).map((r, i) => ({
@@ -625,7 +627,8 @@ export class RankService {
       if (f.from !== undefined && at < f.from) continue;
       if (f.to !== undefined && at > f.to) continue;
       if (f.mine && m.hostId !== me.id && m.guestId !== me.id) continue;
-      const host = this.players.get(m.hostId)?.name ?? '?', guest = this.players.get(m.guestId)?.name ?? '?';
+      const hp = this.players.get(m.hostId), gp = this.players.get(m.guestId);
+      const host = hp?.name ?? '?', guest = gp?.name ?? '?';
       if (player && !host.toLowerCase().includes(player) && !guest.toLowerCase().includes(player)) continue;
       if (ch && !m.games.some((g) => (g.hostChar ?? '').toLowerCase().includes(ch) || (g.guestChar ?? '').toLowerCase().includes(ch))) continue;
       const reps = replaysOf(m.id);
@@ -639,6 +642,7 @@ export class RankService {
       if (f.video && !games.some((g) => g.video)) continue;
       const role = m.hostId === me.id ? 'host' : m.guestId === me.id ? 'guest' : null;
       hits.push({ matchId: m.id, mode: m.mode, at, host, guest, role,
+        hostTitle: hp ? this.titleView(hp) : null, guestTitle: gp ? this.titleView(gp) : null,      // いまの称号（対戦した時点のものではない）
         winner: m.winnerId ? (m.winnerId === m.hostId ? 'host' : 'guest') : null, games });
     }
     return { total: hits.length, offset, items: hits.slice(offset, offset + limit) };
@@ -710,7 +714,11 @@ export class RankService {
       ...rankedPairs.map((x) => ['ranked', x] as [Mode, typeof x]),
       ...freePairs.map((x) => ['free', x] as [Mode, typeof x]),
     ];
-    for (const [mode, pair] of pairs) {
+    for (const [mode, pair0] of pairs) {
+      // ホストの待ち受けに失敗した人（noHostUntil）は、ゲスト側に回す。両方ともそうなら、そのまま
+      const swap = this.cannotHost(pair0.host.playerId, now) && !this.cannotHost(pair0.guest.playerId, now);
+      const pair = swap ? { host: pair0.guest, guest: pair0.host } : pair0;
+      if (swap) this.hooks.log?.(`match roles swapped: host=${pair.host.playerId.slice(0, 8)} (other side cannot host)`);
       this.searchModes.set(`${pair.host.playerId}|${pair.guest.playerId}`, [pair.host.mode ?? 'ranked', pair.guest.mode ?? 'ranked']);
       this.queue.delete(pair.host.playerId);
       this.queue.delete(pair.guest.playerId);
@@ -729,7 +737,7 @@ export class RankService {
         const other = this.players.get(role === 'host' ? m.guestId : m.hostId)!;
         this.notify(me, {
           type: 'match.found', matchId: m.id, role, mode: m.mode, replayBoth,
-          opponent: { name: other.name, rank: other.rank ? tierName(other.rank.tier) : '認定戦中', ...this.titleView(other) },
+          opponent: { name: other.name, rank: other.rank ? tierName(other.rank.tier) : '認定戦中', rankTier: other.rank ? other.rank.tier : null, ...this.titleView(other) },
           acceptWithinMs: ACCEPT_TIMEOUT_MS,
         });
       }
@@ -747,6 +755,15 @@ export class RankService {
 
   /** 辞退・期限切れで終わった2人の、再び組むまでの冷却（キーは、2人のIDを並べ替えたもの） */
   private pairCooldown = new Map<string, number>();
+  /** ホストの待ち受けに失敗した（host_listener_port_mismatch_*）と申告した人 → その期限。期限までは、ゲスト側に回す。メモリだけ（再起動で消える） */
+  private noHostUntil = new Map<string, number>();
+  static readonly NO_HOST_MS = 24 * 60 * 60_000;
+  private cannotHost(playerId: string, now: number): boolean {
+    const until = this.noHostUntil.get(playerId);
+    if (until === undefined) return false;
+    if (until <= now) { this.noHostUntil.delete(playerId); return false; }
+    return true;
+  }
   static pairKey(a: string, b: string): string { return a < b ? `${a}|${b}` : `${b}|${a}`; }
 
   private expireAccept(m: Match) {
@@ -1117,6 +1134,7 @@ export class RankService {
       out.set(role, {
         ratingBefore: Math.round(ratingBefore), ratingAfter: Math.round(p.glicko.mu),
         rankBefore: rankBefore ? tierName(rankBefore.tier) : null, rankAfter: p.rank ? tierName(p.rank.tier) : null,
+        tierBefore: rankBefore ? rankBefore.tier : null, tierAfter: p.rank ? p.rank.tier : null,      // 段位の番号（画像で出すときに、GET /titles の ranks を引く）
         pointsBefore: rankBefore ? rankBefore.points : null, pointsAfter: p.rank ? p.rank.points : null,
         pointsDelta: abs(rankBefore) !== null && abs(p.rank) !== null ? abs(p.rank)! - abs(rankBefore)! : null,
         placementJustFinished: rankBefore === null && p.rank !== null,
@@ -1289,6 +1307,8 @@ export class RankService {
     if (!m || m.id !== matchId) return; // 既に確定・中止済みの試合への遅れた申告は無視
     // クライアントが送ってきた失敗の理由コード（英小文字・数字・_ のみ、40字まで）。ログにだけ残す（DB・個人情報には触れない）
     if (detail) this.hooks.log?.(`match abort id=${m.id.slice(0, 8)} role=${m.hostId === playerId ? 'host' : 'guest'} state=${m.state} detail=${detail}`);
+    // ホストが「待ち受けのポートが合わない」と申告したら、しばらくホストにしない（相手を毎回待たせないため）
+    if (detail && detail.startsWith('host_listener_port_mismatch') && m.hostId === playerId) this.noHostUntil.set(playerId, this.now() + RankService.NO_HOST_MS);
     this.forfeit(playerId, _quit ? 'quit' : 'abandon');   // 途中の切断・中断（quit も self も）は、ペナルティなし。ペナルティは、検討のうえ保留中（2026-12-15）
   }
 
